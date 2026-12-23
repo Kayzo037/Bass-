@@ -17,6 +17,9 @@ import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
 
+import java.util.HashMap;
+import java.util.Map;
+
 public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private Equalizer probe;
@@ -24,6 +27,8 @@ public class MainActivity extends Activity {
     private short bandCount = 5;
     private short minLevel = -1500;
     private short maxLevel = 1500;
+    private final Map<String, SeekBar> strengthBars = new HashMap<>();
+    private final Map<String, Switch> toggles = new HashMap<>();
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -79,10 +84,23 @@ public class MainActivity extends Activity {
         addPreset(presets, "Čistý hlas", new int[]{-600, 0, 900, 900, 300});
         addPreset(presets, "Hluboké basy", new int[]{1500, 900, 0, -300, 0});
 
+        // Silné basy pro Redmi Buds 8 Pro, ale s preampem dolů proti praskání (clippingu).
+        // Pásma: +10 dB / +7 dB basy, středy a výšky stažené, Bass Boost 650,
+        // preamp (LoudnessEnhancer) -700 mB = -7 dB, prostorový zvuk vypnutý.
+        Button maxBass = button("Redmi Buds 8 Pro MAX BASS");
+        maxBass.setTextSize(19);
+        maxBass.setOnClickListener(v -> applyPreset(
+                new int[]{1000, 700, -500, -600, -100}, 650, 0, -700));
+        root.addView(maxBass);
+        TextView maxBassInfo = text("MAX BASS: silné basy, preamp -7 dB a limiter proti praskání. Hlasitost nech do cca 85 %.", 15, Color.LTGRAY);
+        maxBassInfo.setGravity(Gravity.CENTER);
+        root.addView(maxBassInfo);
+
         root.addView(toggle("Equalizer zapnutý", "equalizerOn"));
         root.addView(toggle("Bass Boost zapnutý", "bassOn"));
         root.addView(toggle("Prostorový zvuk zapnutý", "virtualizerOn"));
         root.addView(toggle("Zesílení hlasitosti zapnuté", "loudnessOn"));
+        root.addView(toggle("Limiter proti praskání", "limiterOn"));
 
         bandsLayout = new LinearLayout(this);
         bandsLayout.setOrientation(LinearLayout.VERTICAL);
@@ -95,7 +113,7 @@ public class MainActivity extends Activity {
         root.addView(text("Prostorový zvuk", 20, Color.WHITE));
         root.addView(strengthBar("virtualizer"));
 
-        root.addView(text("Zesílení hlasitosti", 20, Color.WHITE));
+        root.addView(text("Preamp / zesílení (doleva = tišší, bez praskání)", 20, Color.WHITE));
         root.addView(strengthBar("loudness"));
 
         setContentView(scroll);
@@ -141,11 +159,15 @@ public class MainActivity extends Activity {
         SeekBar bar = new SeekBar(this);
             bar.setProgressTintList(ColorStateList.valueOf(Color.rgb(229, 9, 20)));
             bar.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
-        bar.setMax(1000);
-        bar.setProgress(prefs.getInt(key, 0));
+        boolean isPreamp = "loudness".equals(key);
+        // Preamp smí jít i do mínusu (-1000..+1000 mB), ostatní efekty 0..1000.
+        bar.setMax(isPreamp ? 2000 : 1000);
+        bar.setProgress(prefs.getInt(key, 0) + (isPreamp ? 1000 : 0));
+        strengthBars.put(key, bar);
         bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+            public void onProgressChanged(SeekBar seekBar, int rawProgress, boolean fromUser) {
+                int progress = rawProgress - (isPreamp ? 1000 : 0);
                 prefs.edit().putInt(key, progress).apply();
                 try {
                     if ("bass".equals(key) && EqualizerService.bassBoost != null) {
@@ -169,17 +191,45 @@ public class MainActivity extends Activity {
     private void addPreset(LinearLayout parent, String name, int[] levels) {
         Button button = button(name);
         button.setLayoutParams(new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1));
-        button.setOnClickListener(v -> {
-            SharedPreferences.Editor editor = prefs.edit();
-            for (int i = 0; i < bandCount; i++) {
-                int level = i < levels.length ? levels[i] : 0;
-                editor.putInt("band" + i, level);
-            }
-            editor.apply();
-            buildBands();
-            startEqualizer();
-        });
+        button.setOnClickListener(v -> applyPreset(levels, null, null, null));
         parent.addView(button);
+    }
+
+    private void applyPreset(int[] levels, Integer bass, Integer virtualizer, Integer preamp) {
+        SharedPreferences.Editor editor = prefs.edit();
+        for (int i = 0; i < bandCount; i++) {
+            int level = i < levels.length ? levels[i] : 0;
+            level = Math.max(minLevel, Math.min(maxLevel, level));
+            editor.putInt("band" + i, level);
+        }
+        editor.putBoolean("equalizerOn", true);
+        if (bass != null) {
+            editor.putInt("bass", bass);
+            editor.putBoolean("bassOn", bass > 0);
+        }
+        if (virtualizer != null) {
+            editor.putInt("virtualizer", virtualizer);
+            editor.putBoolean("virtualizerOn", virtualizer > 0);
+        }
+        if (preamp != null) {
+            editor.putInt("loudness", preamp);
+            editor.putBoolean("loudnessOn", true);
+            editor.putBoolean("limiterOn", true);
+        }
+        editor.apply();
+        buildBands();
+        refreshControls();
+        startEqualizer();
+    }
+
+    private void refreshControls() {
+        for (Map.Entry<String, SeekBar> entry : strengthBars.entrySet()) {
+            int offset = "loudness".equals(entry.getKey()) ? 1000 : 0;
+            entry.getValue().setProgress(prefs.getInt(entry.getKey(), 0) + offset);
+        }
+        for (Map.Entry<String, Switch> entry : toggles.entrySet()) {
+            entry.getValue().setChecked(prefs.getBoolean(entry.getKey(), true));
+        }
     }
 
     private Switch toggle(String label, String key) {
@@ -190,6 +240,7 @@ public class MainActivity extends Activity {
         view.setThumbTintList(ColorStateList.valueOf(Color.WHITE));
         view.setTrackTintList(ColorStateList.valueOf(Color.rgb(229, 9, 20)));
         view.setChecked(prefs.getBoolean(key, true));
+        toggles.put(key, view);
         view.setOnCheckedChangeListener((buttonView, isChecked) -> {
             prefs.edit().putBoolean(key, isChecked).apply();
             try {
@@ -197,6 +248,7 @@ public class MainActivity extends Activity {
                 if ("bassOn".equals(key) && EqualizerService.bassBoost != null) EqualizerService.bassBoost.setEnabled(isChecked);
                 if ("virtualizerOn".equals(key) && EqualizerService.virtualizer != null) EqualizerService.virtualizer.setEnabled(isChecked);
                 if ("loudnessOn".equals(key) && EqualizerService.loudnessEnhancer != null) EqualizerService.loudnessEnhancer.setEnabled(isChecked);
+                if ("limiterOn".equals(key)) startEqualizer();
             } catch (Exception ignored) {
             }
         });

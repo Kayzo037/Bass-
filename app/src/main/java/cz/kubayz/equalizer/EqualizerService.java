@@ -10,6 +10,7 @@ import android.media.audiofx.BassBoost;
 import android.media.audiofx.Equalizer;
 import android.media.audiofx.Virtualizer;
 import android.media.audiofx.LoudnessEnhancer;
+import android.media.audiofx.DynamicsProcessing;
 import android.os.Build;
 import android.os.IBinder;
 
@@ -18,6 +19,7 @@ public class EqualizerService extends Service {
     public static BassBoost bassBoost;
     public static Virtualizer virtualizer;
     public static LoudnessEnhancer loudnessEnhancer;
+    public static DynamicsProcessing dynamicsProcessing;
 
     @Override
     public void onCreate() {
@@ -58,12 +60,29 @@ public class EqualizerService extends Service {
             }
             bassBoost.setStrength((short) prefs.getInt("bass", 0));
             virtualizer.setStrength((short) prefs.getInt("virtualizer", 0));
-            loudnessEnhancer.setTargetGain(prefs.getInt("loudness", 0));
+            // Záporná hodnota = preamp dolů, chrání před praskáním při silných basech.
+            loudnessEnhancer.setTargetGain(Math.max(-1000, Math.min(1000, prefs.getInt("loudness", 0))));
 
             equalizer.setEnabled(prefs.getBoolean("equalizerOn", true));
             bassBoost.setEnabled(prefs.getBoolean("bassOn", true));
             virtualizer.setEnabled(prefs.getBoolean("virtualizerOn", true));
             loudnessEnhancer.setEnabled(prefs.getBoolean("loudnessOn", true));
+        } catch (Exception ignored) {
+        }
+        // Limiter proti praskání (clippingu) při silných basech. Samostatný try,
+        // aby případná nepodpora na zařízení neshodila ostatní efekty.
+        try {
+            SharedPreferences prefs = getSharedPreferences("equalizer", MODE_PRIVATE);
+            if (prefs.getBoolean("limiterOn", false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                DynamicsProcessing.Config config = new DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2, false, 0, false, 0, false, 0, true).build();
+                dynamicsProcessing = new DynamicsProcessing(0, 0, config);
+                DynamicsProcessing.Limiter limiter = new DynamicsProcessing.Limiter(
+                        true, true, 0, 1.0f, 60.0f, 20.0f, -1.0f, 0.0f);
+                dynamicsProcessing.setLimiterAllChannelsTo(limiter);
+                dynamicsProcessing.setEnabled(true);
+            }
         } catch (Exception ignored) {
         }
     }
@@ -73,14 +92,18 @@ public class EqualizerService extends Service {
         try { if (bassBoost != null) bassBoost.release(); } catch (Exception ignored) {}
         try { if (virtualizer != null) virtualizer.release(); } catch (Exception ignored) {}
         try { if (loudnessEnhancer != null) loudnessEnhancer.release(); } catch (Exception ignored) {}
+        try { if (dynamicsProcessing != null) dynamicsProcessing.release(); } catch (Exception ignored) {}
         equalizer = null;
         bassBoost = null;
         virtualizer = null;
         loudnessEnhancer = null;
+        dynamicsProcessing = null;
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        // Znovu načíst nastavení, aby se preset projevil i za běhu služby.
+        startEffects();
         return START_STICKY;
     }
 
